@@ -23,9 +23,11 @@ using one ESP32 board and some jumper wires.
 * **Standalone mode (default):** the ESP32 is the whole network — captive portal
   with a sign-up page, `/dashboard` NOC (clients, uptime, heap, temperature),
   `/api/status` JSON, LCD status screen, "new customer" buzzer bell.
-* **Uplink mode (optional):** joins your home WiFi / phone hotspot and NATs its
-  own clients to the real Internet (`WiFi.AP.enableNAPT`, core 3.x) — a
-  one-room ISP sharing your existing connection. Or flash the battle-tested
+* **Uplink mode (optional):** scans the air, picks the **strongest network
+  you're authorized to use** (from a gitignored `secrets.h` list — your home
+  WiFi, your hotspot, any network whose owner gave you the password), shares it
+  with NAT + auto-fallback (`WiFi.AP.enableNAPT`, core 3.x) — a one-room ISP.
+  Or flash the battle-tested
   [esp32_nat_router](https://github.com/martin-ger/esp32_nat_router) instead.
 
 ## Quick start
@@ -40,5 +42,7 @@ using one ESP32 board and some jumper wires.
 3. Join **JaipurFreeWiFi** on your phone → portal pops up → sign in →
    open http://192.168.4.1/dashboard.
 
-To share real Internet, set `UPLINK_SSID` / `UPLINK_PASS` (and `WIFI_PASS`!) in
-the sketch config block — see [docs/GUIDE.md](docs/GUIDE.md).
+To share real Internet, copy `firmware/FreeFiPortal/secrets.example.h` to
+`secrets.h`, list networks you're allowed to use, and set `WIFI_PASS` — the
+firmware auto-picks the strongest authorized one. See
+[docs/GUIDE.md](docs/GUIDE.md).

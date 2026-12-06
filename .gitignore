@@ -1,2 +1,5 @@
 # downloaded attachments from connected apps (not project source)
 google_drive/
+
+# real WiFi credentials — never commit these
+firmware/FreeFiPortal/secrets.h

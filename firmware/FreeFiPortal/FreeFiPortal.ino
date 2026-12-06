@@ -16,12 +16,18 @@
  *      the captive portal pops up, they can browse your hosted pages and see
  *      each other. There is no Internet beyond this box — and that's fine,
  *      it's a complete, self-contained mini-ISP for learning and demos.
- *   2) UPLINK (set UPLINK_SSID below): the ESP32 joins your existing WiFi
- *      (home router / phone hotspot) AND runs its own network, with NAPT
- *      (network address port translation) in between. Devices on your WiFi
- *      now reach the real Internet through it. You become a one-room ISP
- *      reselling your own connection. Requires Arduino-ESP32 core 3.x
- *      (see docs/GUIDE.md for the esp32_nat_router alternative on core 2.x).
+ *   2) UPLINK (put your networks in secrets.h): the ESP32 scans the air,
+ *      picks the STRONGEST network YOU are authorized to use (your router,
+ *      your hotspot, any network whose owner gave you the password), joins it
+ *      AND runs its own network with NAPT in between. Devices on your WiFi
+ *      reach the real Internet through the best available authorized uplink,
+ *      with automatic fallback. Requires Arduino-ESP32 core 3.x (see
+ *      docs/GUIDE.md for the esp32_nat_router alternative on core 2.x).
+ *
+ * WHAT IT WILL NEVER DO: guess, crack or "find" passwords of networks you
+ * were not given. That is unauthorized access (hacking) — illegal under
+ * India's IT Act 2000, ss. 43 & 66 — and not what this project is about.
+ * Permission is the point: the owner's password given to you IS authorization.
  *
  * BOARD: any classic ESP32 DevKit (ESP32-WROOM-32 / NodeMCU-32S).
  * DEPENDENCIES: NONE — this sketch uses only the stock Arduino-ESP32 core.
@@ -32,8 +38,9 @@
 #define WIFI_PASS     ""                 // "" = open network (demo/portal mode).
                                         // SET A PASSWORD when sharing real internet!
 #define MAX_CLIENTS   8                  // SoftAP client limit (4 default, ~10 max)
-#define UPLINK_SSID   ""                 // e.g. "MyHomeRouter" -> share its internet (NAT)
-#define UPLINK_PASS   ""                 // uplink WiFi password
+// Uplink networks: copy secrets.example.h to secrets.h and list the WiFi
+// networks YOU own / have permission to use. The firmware auto-selects the
+// strongest one and falls back to the next.
 
 #define USE_LCD       1                  // 1602 LCD on I2C backpack (SDA 21, SCL 22)
 #define USE_BUZZER    1                  // active buzzer on GPIO 25 ("new customer" bell)
@@ -57,7 +64,19 @@
 #define PIN_RGB_G  33
 #define PIN_RGB_B  27
 
-static const bool   UPLINK_MODE = (UPLINK_SSID[0] != '\0');
+// ---- authorized uplink networks (optional) -------------------------------
+// The auto-selector picks the strongest network YOU are allowed to use.
+// It never tries to guess or crack a password — that would be illegal.
+struct KnownNet { const char* ssid; const char* pass; };   // pass "" = open network
+
+#if __has_include("secrets.h")
+#include "secrets.h"     // defines KNOWN_NETS[] and KNOWN_NET_COUNT (gitignored)
+#define HAVE_SECRETS 1
+static const bool UPLINK_MODE = (KNOWN_NET_COUNT > 0);
+#else
+#define HAVE_SECRETS 0
+static const bool UPLINK_MODE = false;    // no secrets.h -> standalone mode
+#endif
 // In uplink mode a wildcard DNS (captive portal) would hijack every domain
 // name and break real Internet, so the portal is only for standalone mode.
 static const bool   CAPTIVE_ON  = !UPLINK_MODE;
@@ -76,6 +95,7 @@ uint32_t lastLcdMs   = 0;
 uint32_t lastDhtMs   = 0;
 uint32_t lastBlinkMs = 0;
 uint32_t lastRetryMs = 0;
+uint32_t lastEvalMs  = 0;
 bool     blinkOn     = false;
 
 // =========================================================================
@@ -338,7 +358,7 @@ void jsonStatus() {
   j += "\"uptime_s\":" + String(millis() / 1000) + ",";
   j += "\"heap\":" + String(ESP.getFreeHeap()) + ",";
   j += "\"ip\":\"" + apIP.toString() + "\",";
-  j += "\"uplink_ssid\":\"" + String(UPLINK_MODE ? UPLINK_SSID : "") + "\",";
+  j += "\"uplink_ssid\":\"" + String(UPLINK_MODE && uplinkUp ? WiFi.SSID() : "") + "\",";
   j += "\"uplink_ip\":\"" + String(UPLINK_MODE && uplinkUp ? WiFi.localIP().toString() : "") + "\",";
   j += "\"uplink_rssi\":" + String(UPLINK_MODE && uplinkUp ? WiFi.RSSI() : 0) + ",";
   j += "\"temp_c\":";
@@ -391,6 +411,35 @@ void handleNotFound() {
   server.send(404, "text/plain", "404 — try http://" + apIP.toString() + "/");
 }
 
+// =========================================================================
+//  Uplink auto-selector: scan the air, rank the AUTHORIZED networks from
+//  secrets.h by signal strength, connect to the best one (with fallback).
+// =========================================================================
+#if HAVE_SECRETS
+int findBestKnownNet() {
+  int n = WiFi.scanNetworks(false, true);        // blocking scan, include hidden SSIDs off
+  int bestIdx = -1, bestRssi = -999;
+  for (int i = 0; i < n; i++) {
+    String ssid = WiFi.SSID(i);
+    int rssi = WiFi.RSSI(i);
+    for (int k = 0; k < KNOWN_NET_COUNT; k++) {
+      if (ssid == KNOWN_NETS[k].ssid && rssi > bestRssi) {
+        bestRssi = rssi;
+        bestIdx = k;
+      }
+    }
+  }
+  WiFi.scanDelete();
+  return bestIdx;
+}
+
+void connectKnown(int idx) {
+  Serial.printf("[UPLINK] connecting to authorized network '%s' ...\n", KNOWN_NETS[idx].ssid);
+  WiFi.disconnect();
+  WiFi.begin(KNOWN_NETS[idx].ssid, KNOWN_NETS[idx].pass[0] ? KNOWN_NETS[idx].pass : nullptr);
+}
+#endif
+
 void enableNapt() {
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
   WiFi.AP.enableNAPT(true);
@@ -422,13 +471,16 @@ void setup() {
 
   // ---- WiFi ----
   WiFi.persistent(false);
-  if (UPLINK_MODE) {
-    WiFi.mode(WIFI_AP_STA);
-    WiFi.begin(UPLINK_SSID, UPLINK_PASS);
-    Serial.printf("[UPLINK] connecting to '%s' ...\n", UPLINK_SSID);
-  } else {
-    WiFi.mode(WIFI_AP);
+#if HAVE_SECRETS
+  WiFi.mode(WIFI_AP_STA);
+  {
+    int idx = findBestKnownNet();          // pick the strongest authorized net
+    if (idx >= 0) connectKnown(idx);
+    else Serial.println("[UPLINK] no authorized network in range yet — will keep scanning");
   }
+#else
+  WiFi.mode(WIFI_AP);
+#endif
   WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
   bool ok = (WIFI_PASS[0] != '\0')
               ? WiFi.softAP(WIFI_SSID, WIFI_PASS, 1, 0, MAX_CLIENTS)
@@ -478,24 +530,38 @@ void loop() {
   else dnsForwarderLoop();
   server.handleClient();
 
-  // ---- uplink watchdog: reconnect + enable NAPT once ----
-  if (UPLINK_MODE) {
+  // ---- uplink manager: best authorized network, auto-fallback, auto-roam ----
+#if HAVE_SECRETS
+  {
     bool up = (WiFi.status() == WL_CONNECTED);
     if (up != uplinkUp) {
       uplinkUp = up;
-      Serial.println(up ? "[UPLINK] connected — WAN IP " + WiFi.localIP().toString()
-                        : "[UPLINK] lost, retrying every 10 s");
+      Serial.println(up ? "[UPLINK] online via '" + WiFi.SSID() + "' — WAN IP " + WiFi.localIP().toString()
+                        : "[UPLINK] lost");
       if (up && !naptOn) {
         delay(2000);          // let the AP settle before enabling NAPT
         enableNapt();
       }
     }
-    if (!up && millis() - lastRetryMs > 10000) {
+    if (!up && millis() - lastRetryMs > 15000) {
       lastRetryMs = millis();
-      WiFi.disconnect();
-      WiFi.begin(UPLINK_SSID, UPLINK_PASS);
+      int idx = findBestKnownNet();
+      if (idx >= 0) connectKnown(idx);
+      else Serial.println("[UPLINK] no authorized network in range (see secrets.h) — retrying in 15 s");
+    }
+    // if the current uplink is weak, roam to a stronger authorized network
+    if (up && WiFi.RSSI() < -80 && millis() - lastEvalMs > 300000UL) {
+      lastEvalMs = millis();
+      int idx = findBestKnownNet();
+      if (idx >= 0 && WiFi.SSID() != KNOWN_NETS[idx].ssid) {
+        Serial.printf("[UPLINK] weak signal — roaming to stronger authorized net '%s'\n",
+                      KNOWN_NETS[idx].ssid);
+        uplinkUp = false;
+        connectKnown(idx);
+      }
     }
   }
+#endif
 
   // ---- client watcher: ring the "new customer" bell when a device joins ----
   // (`customers` counts portal sign-ups only — see handleJoin())

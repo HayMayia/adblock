@@ -60,12 +60,14 @@ in", browse the dashboard, and devices on the network can reach each other and
 everything the ESP32 hosts. There is deliberately no Internet here — it's a
 complete, self-contained mini-ISP for learning and demos.
 
-**Mode 2 — Uplink (real Internet):** the ESP32 joins your existing WiFi (home
-router or phone hotspot) *and* runs its own network, with **NAPT** (network
-address & port translation) in between. Devices on `JaipurFreeWiFi` now reach
-the real Internet through the connection you already pay for. Congratulations —
-you're a one-room ISP. (Two caveats: it's still not *free* — the uplink is — and
-your ISP's terms may restrict reselling.)
+**Mode 2 — Uplink (real Internet):** the ESP32 scans the air and picks the
+**strongest network you're authorized to use** (your home router, your phone
+hotspot, any network whose owner gave you the password — listed in
+`secrets.h`), *and* runs its own network, with **NAPT** (network address & port
+ translation) in between. Devices on `JaipurFreeWiFi` reach the real Internet
+through the best available authorized uplink, with automatic fallback and
+roaming. Congratulations — you're a one-room ISP. (Two caveats: it's still not
+*free* — the uplink is — and your ISP's terms may restrict reselling.)
 
 ---
 
@@ -152,22 +154,34 @@ turns the same board into a full NAT router with web UI and SSH. Download the
 ESP32 binary from its Releases page and flash per *its* README with `esptool.py`.
 Use this if you just want reliable shared Internet and don't need the portal.
 
-### Option B — this firmware's UPLINK mode (Arduino-ESP32 core 3.x)
-In `FreeFiPortal.ino` set:
+### Option B — this firmware's UPLINK mode: best-network auto-selector (core 3.x)
+Copy `firmware/FreeFiPortal/secrets.example.h` to `secrets.h` and list the
+networks **you own or were given the password for**:
 ```cpp
-#define UPLINK_SSID  "MyHomeRouter"   // your existing WiFi
-#define UPLINK_PASS  "its-password"
+const KnownNet KNOWN_NETS[] = {
+  {"MyHomeWiFi",     "home-wifi-password"},
+  {"MyPhoneHotspot", "hotspot-password"},
+  // {"NeighboursWiFi", "password-they-gave-me"},  // only with the owner's blessing
+};
 ```
-Reflash. The ESP32 joins your router, broadcasts `JaipurFreeWiFi`, enables
-**NAPT** (`WiFi.AP.enableNAPT(true)`), and forwards DNS. Devices on your network
-now browse the real Internet through it. Notes:
+Reflash. The ESP32 now **scans the air and picks the strongest authorized
+network**, joins it, broadcasts `JaipurFreeWiFi`, enables **NAPT**
+(`WiFi.AP.enableNAPT(true)`) and forwards DNS. If that network vanishes it
+falls back to the next best; if the current one gets weak it roams to a
+stronger one. Devices on your WiFi browse the real Internet through the best
+available authorized uplink. Notes:
 
+* **The auto-selector only ever uses credentials from `secrets.h`.** It does
+  not scan for, guess or crack passwords — connecting to a network without the
+  owner's permission is illegal (India: IT Act 2000, ss. 43 & 66) and is not
+  part of this project. A password *given to you* by the owner is authorization.
+* `secrets.h` is in `.gitignore` — never push real passwords to GitHub.
 * The captive portal **switches itself off** in uplink mode — a wildcard DNS
   would hijack every domain name and break browsing.
 * Arduino-ESP32 **core 2.x has no NAPT API**; the sketch prints instructions to
   use Option A in that case. Core 3.x is required for Option B.
 * One radio means both links share one channel (the uplink's channel wins);
-* Expect **~2–5 Mbps** of real throughput and keep client count modest.
+  expect **~2–5 Mbps** of real throughput and keep client count modest.
 * **Set `WIFI_PASS`** — an open AP with NAT shares your Internet with anyone
   in range.
 
@@ -201,6 +215,15 @@ is sharing it fairly, not physics.
 
 **Can the ESP32 create Internet from radio waves / a TV antenna / a magnet?**
 No. It creates a WiFi network. Networks need a link to *the* network.
+
+**It sees so many networks — can it pick the best one and "find" its password?**
+It picks the best one **that you have permission to use** — scanning and
+ranking networks by signal is completely legal, and the selector connects only
+to networks listed in `secrets.h` with credentials you already hold. "Finding"
+a password for a network nobody gave you one for is cracking — unauthorized
+access, illegal under India's IT Act 2000 (ss. 43 & 66) — and this project
+will not do it. If a neighbour wants to share, they can simply give you their
+password; that's the whole trick.
 
 **What does the 433 MHz module buy me?**
 A slow serial-style link to another radio in ~100 m. With a second board you
